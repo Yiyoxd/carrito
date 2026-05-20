@@ -13,7 +13,8 @@ int IN1 = 26; int IN2 = 27; int IN3 = 14; int IN4 = 12;
 
 const int pinSensor = 18; 
 volatile long contadorPulsos = 0; 
-const float CM_POR_PULSO = 1.02; // Calibrar según el diámetro de tu rueda
+// 20 ranuras, diámetro de 6.3 cm -> Circunferencia = pi * 6.3 = 19.792 cm -> CM_POR_PULSO = 19.792 / 20 = 0.9896
+const float CM_POR_PULSO = 0.9896; 
 
 bool enModoAuto = false;
 String tramaRecibida = "";

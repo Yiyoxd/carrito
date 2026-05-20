@@ -1,9 +1,12 @@
 #include <Wire.h> 
 #include <LiquidCrystal_I2C.h>
-#include "BluetoothSerial.h"
+#include <WiFi.h>
 
 LiquidCrystal_I2C lcd(0x27, 16, 2); 
-BluetoothSerial SerialBT;
+
+// Declaración del Servidor TCP en el puerto 8080
+WiFiServer server(8080);
+WiFiClient client;
 
 // Pines Motores (Puente H)
 int IN1 = 26; int IN2 = 27; int IN3 = 14; int IN4 = 12;
@@ -39,25 +42,38 @@ void setup() {
   lcd.print("ESP32 CAR READY");
   
   stopCar();
-  SerialBT.begin("ESP32_CAR"); 
+  
+  // Levantar red Wi-Fi propia del Carrito de forma abierta para evitar problemas de compatibilidad
+  // SSID: ESP32_CAR_WIFI, sin contraseña
+  WiFi.softAP("ESP32_CAR_WIFI");
+  server.begin();
+  
+  lcd.setCursor(0, 1);
+  lcd.print("IP: 192.168.4.1");
 }
 
-void loop() {
-  if (SerialBT.available()) {
-    char c = SerialBT.read();
-    
-    if (c == 'S') { // Parada de emergencia inmediata
-      stopCar();
-      enModoAuto = false;
-      tramaRecibida = "";
-      lcd.clear();
-      lcd.print("STOPPED");
-    } else {
-      tramaRecibida += c;
-      if (tramaRecibida.endsWith("END")) {
-        decodificarRuta(tramaRecibida);
-        tramaRecibida = ""; 
-        ejecutarRutaAutonoma();
+void loop() { 
+  if (!client || !client.connected()) {
+    client = server.available();
+  }
+
+  if (client && client.connected()) {
+    while (client.available()) {
+      char c = client.read();
+      
+      if (c == 'S') { // Parada de emergencia inmediata
+        stopCar();
+        enModoAuto = false;
+        tramaRecibida = "";
+        lcd.clear();
+        lcd.print("STOPPED");
+      } else {
+        tramaRecibida += c;
+        if (tramaRecibida.endsWith("END")) {
+          decodificarRuta(tramaRecibida);
+          tramaRecibida = ""; 
+          ejecutarRutaAutonoma();
+        }
       }
     }
   }
@@ -94,7 +110,7 @@ void ejecutarRutaAutonoma() {
     forward();
 
     while (distRecorrida < ruta[i].distancia) {
-      if (SerialBT.available() && SerialBT.read() == 'S') {
+      if (client && client.connected() && client.available() && client.read() == 'S') {
         enModoAuto = false;
         break;
       }

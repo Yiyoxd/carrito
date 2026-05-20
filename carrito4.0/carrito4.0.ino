@@ -101,29 +101,36 @@ void ejecutarRutaAutonoma() {
   for (int i = 0; i < totalSegmentos; i++) {
     if (!enModoAuto) break;
 
-    // 1. Girar
-    ejecutarGiro(ruta[i].angulo);
-
-    // 2. Avanzar
-    contadorPulsos = 0; 
-    float distRecorrida = 0;
-    forward();
-
-    while (distRecorrida < ruta[i].distancia) {
-      if (client && client.connected() && client.available() && client.read() == 'S') {
-        enModoAuto = false;
-        break;
-      }
-      distRecorrida = contadorPulsos * CM_POR_PULSO;
-      
-      lcd.setCursor(0, 0);
-      lcd.print("Seg: "); lcd.print(i+1);
-      lcd.setCursor(0, 1);
-      lcd.print("Faltan: "); lcd.print(ruta[i].distancia - distRecorrida, 1); lcd.print("cm ");
-      delay(20);
+    // Solo ejecutar giro si el ángulo tiene un valor significativo para evitar micro-frenadas espasmódicas
+    if (abs(ruta[i].angulo) >= 5) {
+      ejecutarGiro(ruta[i].angulo);
     }
-    stopCar();
-    delay(400); // Pausa de estabilidad
+
+    // Avanzar si el segmento incluye distancia
+    if (ruta[i].distancia > 0) {
+      contadorPulsos = 0; 
+      float distRecorrida = 0;
+      forward();
+
+      while (distRecorrida < ruta[i].distancia) {
+        if (client && client.connected() && client.available()) {
+          char cCmd = client.read();
+          if (cCmd == 'S') {
+            enModoAuto = false;
+            break;
+          }
+        }
+        distRecorrida = contadorPulsos * CM_POR_PULSO;
+        
+        lcd.setCursor(0, 0);
+        lcd.print("Seg: "); lcd.print(i+1);
+        lcd.setCursor(0, 1);
+        lcd.print("Faltan: "); lcd.print(ruta[i].distancia - distRecorrida, 1); lcd.print("cm ");
+        delay(20);
+      }
+      stopCar();
+      delay(150); // Pausa reducida para mantener inercia fluida (de 400ms a 150ms)
+    }
   }
   lcd.clear();
   lcd.print("RUTA FINALIZADA");
@@ -132,15 +139,19 @@ void ejecutarRutaAutonoma() {
 void ejecutarGiro(int grados) {
   if (abs(grados) < 5) return; // Ignorar giros despreciables
   
-  // Calibración: Ajusta este 8 según tus motores y voltaje
-  int tiempoGiro = abs(grados) * 8; 
+  // Calibración de giro por tiempo (en milisegundos):
+  // El factor original de 8 ms por grado suele quedarse muy corto o sobre-rotar dependiendo de la batería.
+  // Un valor típico estable para chasis de 2 motores a 6-9V es entre 7 y 10 ms por grado.
+  // Vamos a usar un factor de 9.5 milisegundos por grado para compensar inercias mecánicas iniciales,
+  // y aplicamos una pequeña constante para romper la inercia estática inicial del motor.
+  int tiempoGiro = (abs(grados) * 9) + 40; 
   
   if (grados > 0) right();
   else left();
   
   delay(tiempoGiro);
   stopCar();
-  delay(300);
+  delay(150); // Pausa reducida para recuperar la inercia (de 300ms a 150ms)
 }
 
 void forward(){ digitalWrite(IN1,1); digitalWrite(IN2,0); digitalWrite(IN3,1); digitalWrite(IN4,0); }

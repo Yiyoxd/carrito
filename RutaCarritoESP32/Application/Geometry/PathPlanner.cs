@@ -48,8 +48,19 @@ public sealed class PathPlanner
 
     private List<RouteSegment> BuildSegments(IReadOnlyList<PointF> points)
     {
+        if (points.Count < 2) return new List<RouteSegment>();
+
         List<(float distanceCm, float turnDeg)> floatSegments = new();
+        
+        // Estimar la orientación inicial del robot en base al primer movimiento real dibujado,
+        // para que no empiece rotando abruptamente si el dibujo no inicia hacia el Este (0°).
         float headingDeg = 0f;
+        if (points.Count >= 2)
+        {
+            float dxInit = points[1].X - points[0].X;
+            float dyInit = points[1].Y - points[0].Y;
+            headingDeg = MathF.Atan2(dyInit, dxInit) * 180f / MathF.PI;
+        }
 
         for (int i = 1; i < points.Count; i++)
         {
@@ -59,7 +70,7 @@ public sealed class PathPlanner
             float dy = p2.Y - p1.Y;
 
             float distanceCm = Distance(p1, p2) / _pixelsPerCm;
-            if (distanceCm < 0.45f) continue;
+            if (distanceCm < 0.25f) continue; // Filtro de tramos mínimos más corto (0.25 cm en lugar de 0.45 cm) para curvas precisas
 
             float targetHeadingDeg = MathF.Atan2(dy, dx) * 180f / MathF.PI;
             float turnDeg = NormalizeAngle(targetHeadingDeg - headingDeg);
@@ -186,7 +197,13 @@ public sealed class PathPlanner
         for (int i = 1; i < input.Count; i++)
         {
             RouteSegment next = input[i];
-            if (Math.Abs(next.TurnDeg) <= 3 && Math.Abs(current.TurnDeg) <= 3)
+            
+            // Fusión más agresiva en curvas suaves:
+            // Si los giros consecutivos de tramos cortos se mueven en la misma dirección, los consolidamos en un solo
+            // segmento más largo con la suma de sus giros. Esto evita las ráfagas de 50+ micro-segmentos e inercias de parada.
+            bool mismaDireccionGiro = (current.TurnDeg >= 0 && next.TurnDeg >= 0) || (current.TurnDeg <= 0 && next.TurnDeg <= 0);
+            
+            if (mismaDireccionGiro && (current.DistanceCm < 6 || Math.Abs(current.TurnDeg) < 15))
             {
                 current = new RouteSegment(current.DistanceCm + next.DistanceCm, current.TurnDeg + next.TurnDeg);
                 continue;

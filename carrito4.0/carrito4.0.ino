@@ -110,9 +110,20 @@ void ejecutarRutaAutonoma() {
     if (ruta[i].distancia > 0) {
       contadorPulsos = 0; 
       float distRecorrida = 0;
+      
+      // Aplicación de fuerza de arranque (avance):
+      // Cuando arranca desde velocidad cero, el motor tiene inercia mecánica inicial estática. Un delay de arranque
+      // suele acumular un mini-arrancón descontrolado. Pero al usar un ENCODER (interruptor óptico), el carrito avanza y 
+      // mide pulsos reales. Si "avanza de más" es porque al llegar a la distancia esperada y apagar los motores (stopCar), 
+      // el carro continúa deslizándose por inercia cinética.
+      // SOLUCIÓN: Frenado anticipado o desaceleramiento. Apagar motores unos centímetros antes o desacelerar para frenar exacto.
+      // Frenamos de manera anticipada calculando la inercia promedio de deslizamiento (aprox 1.8 cm tras soltar corriente):
+      float distanciaObjetivo = ruta[i].distancia - 1.8;
+      if (distanciaObjetivo < 0.5) distanciaObjetivo = ruta[i].distancia * 0.5; // Resguardo para tramos diminutos
+
       forward();
 
-      while (distRecorrida < ruta[i].distancia) {
+      while (distRecorrida < distanciaObjetivo) {
         if (client && client.connected() && client.available()) {
           char cCmd = client.read();
           if (cCmd == 'S') {
@@ -126,10 +137,10 @@ void ejecutarRutaAutonoma() {
         lcd.print("Seg: "); lcd.print(i+1);
         lcd.setCursor(0, 1);
         lcd.print("Faltan: "); lcd.print(ruta[i].distancia - distRecorrida, 1); lcd.print("cm ");
-        delay(20);
+        delay(15);
       }
       stopCar();
-      delay(150); // Pausa reducida para mantener inercia fluida (de 400ms a 150ms)
+      delay(200); // Pausa ligeramente mayor para disipar la inercia antes del siguiente giro
     }
   }
   lcd.clear();

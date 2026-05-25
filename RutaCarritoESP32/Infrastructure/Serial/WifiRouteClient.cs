@@ -8,6 +8,7 @@ public sealed class WifiRouteClient : IDisposable
 {
     private TcpClient? _tcpClient;
     private NetworkStream? _stream;
+    private readonly StringBuilder _incomingBuffer = new();
 
     public bool IsConnected => _tcpClient is { Connected: true };
 
@@ -33,6 +34,8 @@ public sealed class WifiRouteClient : IDisposable
 
         _tcpClient.EndConnect(result);
         _stream = _tcpClient.GetStream();
+        _stream.ReadTimeout = 100;
+        _incomingBuffer.Clear();
     }
 
     public void SendRoute(IReadOnlyList<RouteSegment> segments)
@@ -53,6 +56,48 @@ public sealed class WifiRouteClient : IDisposable
         _stream.Flush();
     }
 
+    public IReadOnlyList<string> ReadTelemetryLines()
+    {
+        if (!IsConnected || _stream == null)
+        {
+            return Array.Empty<string>();
+        }
+
+        List<string> lines = new();
+        byte[] buffer = new byte[512];
+
+        while (_stream.DataAvailable)
+        {
+            int bytesRead = _stream.Read(buffer, 0, buffer.Length);
+            if (bytesRead <= 0)
+            {
+                break;
+            }
+
+            _incomingBuffer.Append(Encoding.UTF8.GetString(buffer, 0, bytesRead));
+        }
+
+        while (true)
+        {
+            string pending = _incomingBuffer.ToString();
+            int newlineIndex = pending.IndexOf('\n');
+            if (newlineIndex < 0)
+            {
+                break;
+            }
+
+            string line = pending[..newlineIndex].TrimEnd('\r');
+            _incomingBuffer.Remove(0, newlineIndex + 1);
+
+            if (!string.IsNullOrWhiteSpace(line))
+            {
+                lines.Add(line);
+            }
+        }
+
+        return lines;
+    }
+
     public void Disconnect()
     {
         _stream?.Close();
@@ -62,6 +107,7 @@ public sealed class WifiRouteClient : IDisposable
         _tcpClient?.Close();
         _tcpClient?.Dispose();
         _tcpClient = null;
+        _incomingBuffer.Clear();
     }
 
     public void Dispose()

@@ -39,6 +39,13 @@ struct Segmento {
 Segmento ruta[100]; 
 int totalSegmentos = 0;
 
+void registrarEvento(const String& mensaje) {
+  Serial.println(mensaje);
+  if (client && client.connected()) {
+    client.println(mensaje);
+  }
+}
+
 void IRAM_ATTR contarPulso() {
   unsigned long tiempoActual = millis();
   // El filtro de rebote de 2ms previene falsas interrupciones debido al ruido electromagnético
@@ -50,6 +57,7 @@ void IRAM_ATTR contarPulso() {
 }
 
 void setup() {
+  Serial.begin(115200);
   pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
   pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
   
@@ -67,6 +75,8 @@ void setup() {
   // SSID: ESP32_CAR_WIFI, sin contraseña
   WiFi.softAP("ESP32_CAR_WIFI");
   server.begin();
+  registrarEvento("BOOT: ESP32 listo");
+  registrarEvento("WIFI: AP ESP32_CAR_WIFI activa en 192.168.4.1:8080");
   
   lcd.setCursor(0, 1);
   lcd.print("IP: 192.168.4.1");
@@ -74,12 +84,19 @@ void setup() {
 
 void loop() { 
   if (!client || !client.connected()) {
-    client = server.available();
+    WiFiClient nuevoCliente = server.available();
+    if (nuevoCliente) {
+      client = nuevoCliente;
+      registrarEvento("WIFI: Cliente conectado");
+    }
   }
 
   if (client && client.connected()) {
     while (client.available()) {
       char c = client.read();
+      if (c == '\r' || c == '\n') {
+        continue;
+      }
       
       if (c == 'S') { // Parada de emergencia inmediata
         stopCar();
@@ -87,9 +104,11 @@ void loop() {
         tramaRecibida = "";
         lcd.clear();
         lcd.print("STOPPED");
+        registrarEvento("CTRL: Parada de emergencia recibida");
       } else {
         tramaRecibida += c;
         if (tramaRecibida.endsWith("END")) {
+          registrarEvento("RX: Trama recibida -> " + tramaRecibida);
           decodificarRuta(tramaRecibida);
           tramaRecibida = ""; 
           ejecutarRutaAutonoma();
@@ -110,16 +129,29 @@ void decodificarRuta(String trama) {
       int comaIndex = fragmento.indexOf(',');
       ruta[totalSegmentos].distancia = fragmento.substring(2, comaIndex).toInt();
       ruta[totalSegmentos].angulo = fragmento.substring(comaIndex + 3).toInt();
+      registrarEvento(
+        "PLAN: Segmento " + String(totalSegmentos + 1) +
+        " -> giro=" + String(ruta[totalSegmentos].angulo) +
+        " deg, distancia=" + String(ruta[totalSegmentos].distancia) + " cm");
       totalSegmentos++;
     }
     inicioPunto = finPunto;
   }
+
+  registrarEvento("PLAN: Total de segmentos decodificados = " + String(totalSegmentos));
 }
 
 void ejecutarRutaAutonoma() {
   enModoAuto = true;
+  registrarEvento("AUTO: Inicio de ruta autonoma");
+
   for (int i = 0; i < totalSegmentos; i++) {
     if (!enModoAuto) break;
+
+    registrarEvento(
+      "AUTO: Segmento " + String(i + 1) +
+      " -> giro=" + String(ruta[i].angulo) +
+      " deg, avance=" + String(ruta[i].distancia) + " cm");
 
     // Solo ejecutar giro si el ángulo tiene un valor significativo para evitar micro-frenadas espasmódicas
     if (abs(ruta[i].angulo) >= 5) {
@@ -130,6 +162,7 @@ void ejecutarRutaAutonoma() {
     if (ruta[i].distancia > 0) {
       contadorPulsos = 0; 
       float distRecorrida = 0;
+      unsigned long ultimoReporte = 0;
       
       // Aplicación de fuerza de arranque (avance):
       // Cuando arranca desde velocidad cero, el motor tiene inercia mecánica inicial estática. Un delay de arranque
@@ -141,6 +174,11 @@ void ejecutarRutaAutonoma() {
       float distanciaObjetivo = ruta[i].distancia - 1.8;
       if (distanciaObjetivo < 0.5) distanciaObjetivo = ruta[i].distancia * 0.5; // Resguardo para tramos diminutos
 
+      registrarEvento(
+        "AUTO: Segmento " + String(i + 1) +
+        " inicia avance recto. Objetivo bruto=" + String(ruta[i].distancia) +
+        " cm, objetivo corregido=" + String(distanciaObjetivo, 1) + " cm");
+
       forward();
 
       while (distRecorrida < distanciaObjetivo) {
@@ -148,10 +186,20 @@ void ejecutarRutaAutonoma() {
           char cCmd = client.read();
           if (cCmd == 'S') {
             enModoAuto = false;
+            registrarEvento("CTRL: Parada recibida durante avance");
             break;
           }
         }
         distRecorrida = contadorPulsos * CM_POR_PULSO;
+
+        if (millis() - ultimoReporte >= 250) {
+          ultimoReporte = millis();
+          registrarEvento(
+            "AUTO: Segmento " + String(i + 1) +
+            " progreso -> pulsos=" + String(contadorPulsos) +
+            ", recorrido=" + String(distRecorrida, 1) +
+            " cm, faltan=" + String(ruta[i].distancia - distRecorrida, 1) + " cm");
+        }
         
         lcd.setCursor(0, 0);
         lcd.print("Seg: "); lcd.print(i+1);
@@ -160,11 +208,16 @@ void ejecutarRutaAutonoma() {
         delay(15);
       }
       stopCar();
+      registrarEvento(
+        "AUTO: Segmento " + String(i + 1) +
+        " finalizado -> recorrido=" + String(distRecorrida, 1) +
+        " cm, pulsos=" + String(contadorPulsos));
       delay(200); // Pausa ligeramente mayor para disipar la inercia antes del siguiente giro
     }
   }
   lcd.clear();
   lcd.print("RUTA FINALIZADA");
+  registrarEvento("AUTO: Ruta finalizada");
 }
 
 void ejecutarGiro(int grados) {
@@ -176,12 +229,17 @@ void ejecutarGiro(int grados) {
   // Vamos a usar un factor de 9.5 milisegundos por grado para compensar inercias mecánicas iniciales,
   // y aplicamos una pequeña constante para romper la inercia estática inicial del motor.
   int tiempoGiro = (abs(grados) * 9) + 40; 
+  registrarEvento(
+    "AUTO: Giro " + String(grados) +
+    " deg -> tiempo=" + String(tiempoGiro) +
+    " ms, direccion=" + String(grados > 0 ? "derecha" : "izquierda"));
   
   if (grados > 0) right();
   else left();
   
   delay(tiempoGiro);
   stopCar();
+  registrarEvento("AUTO: Giro completado");
   delay(150); // Pausa reducida para recuperar la inercia (de 300ms a 150ms)
 }
 

@@ -10,13 +10,16 @@ namespace RutaCarritoESP32;
 public partial class Form1 : Form
 {
     private const float DrawInputThresholdPx = 2.5f;
+    private const float PlannerPixelsPerCm = 10f;
 
-    private readonly PathPlanner _pathPlanner = new();
+    private readonly PathPlanner _pathPlanner = new(PlannerPixelsPerCm);
     private readonly WifiRouteClient _wifiClient = new();
+    private readonly System.Windows.Forms.Timer _telemetryTimer = new() { Interval = 150 };
     private readonly List<PointF> _rawPath = new();
 
     private PathPlan _plan = new(Array.Empty<PointF>(), Array.Empty<RouteSegment>(), 0f);
     private bool _isDrawing;
+    private bool _hasCartTelemetry;
 
     public Form1()
     {
@@ -24,6 +27,7 @@ public partial class Form1 : Form
         DoubleBuffered = true;
         picLienzo.Paint += picLienzo_Paint;
         FormClosing += Form1_FormClosing;
+        _telemetryTimer.Tick += TelemetryTimer_Tick;
     }
 
     private void Form1_Load(object sender, EventArgs e)
@@ -78,6 +82,7 @@ public partial class Form1 : Form
             }
 
             _wifiClient.Connect(cmbPuertos.Text);
+            _telemetryTimer.Start();
             SetStatus("Estado: Wi-Fi Conectado", FluentPalette.Success);
         }
         catch (Exception ex)
@@ -105,29 +110,10 @@ public partial class Form1 : Form
         {
             _wifiClient.SendRoute(_plan.Segments);
             SetStatus($"Estado: Ruta enviada ({_plan.Segments.Count} segmentos)", FluentPalette.AccentPrimary);
-            
-            // Agregar al Log que la trama se envió con éxito
-            System.Text.StringBuilder sb = new();
-            sb.AppendLine("=== TELEMETRIA DE PLANIFICACION ===");
-            sb.AppendLine($"Puntos dibujados: {_rawPath.Count}");
-            sb.AppendLine($"Puntos suavizados: {_plan.SmoothedPath.Count}");
-            sb.AppendLine($"Distancia total: {_plan.DistanceCm:F2} cm");
-            sb.AppendLine($"Segmentos generados: {_plan.Segments.Count}");
-            sb.AppendLine("--------------------------------");
-            sb.AppendLine("SEGMENTOS DETALLADOS:");
-            for (int i = 0; i < _plan.Segments.Count; i++)
-            {
-                var seg = _plan.Segments[i];
-                sb.AppendLine($"Seg {i + 1:D2}: Avanza {seg.DistanceCm:D3}cm | Gira {seg.TurnDeg:+000;-000;000}°");
-            }
-            sb.AppendLine("--------------------------------");
-            sb.AppendLine($"Trama serializada de envío:");
-            sb.AppendLine(RouteCommandSerializer.Serialize(_plan.Segments));
-            sb.AppendLine("================================");
-            sb.AppendLine(">>> ENVIADO CON ÉXITO VIA WI-FI <<<");
-            sb.AppendLine($">>> IP: {cmbPuertos.Text} : 8080");
-            sb.AppendLine(">>> ESPERANDO EJECUCIÓN FÍSICA...");
-            txtLogDetallado.Text = sb.ToString();
+            txtLogDetallado.Text = BuildTelemetryText(
+                ">>> ENVIADO CON EXITO VIA WI-FI <<<",
+                $">>> IP: {cmbPuertos.Text}:8080",
+                ">>> ESPERANDO EJECUCION DEL CARRITO...");
         }
         catch (Exception ex)
         {
@@ -145,7 +131,19 @@ public partial class Form1 : Form
 
     private void Form1_FormClosing(object? sender, FormClosingEventArgs e)
     {
+        _telemetryTimer.Stop();
         _wifiClient.Dispose();
+    }
+
+    private void TelemetryTimer_Tick(object? sender, EventArgs e)
+    {
+        IReadOnlyList<string> lines = _wifiClient.ReadTelemetryLines();
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        AppendCartTelemetry(lines);
     }
 
     private void picLienzo_Paint(object? sender, PaintEventArgs e)
@@ -228,24 +226,80 @@ public partial class Form1 : Form
 
     private void ActualizarConsolaTelemetria()
     {
+        txtLogDetallado.Text = BuildTelemetryText();
+        _hasCartTelemetry = false;
+    }
+
+    private string BuildTelemetryText(params string[] extraLines)
+    {
         System.Text.StringBuilder sb = new();
         sb.AppendLine("=== TELEMETRIA DE PLANIFICACION ===");
-        sb.AppendLine($"Puntos dibujados: {_rawPath.Count}");
-        sb.AppendLine($"Puntos suavizados: {_plan.SmoothedPath.Count}");
+        sb.AppendLine("Modo: polilinea de lineas rectas");
+        sb.AppendLine($"Escala: {PlannerPixelsPerCm:F2} px = 1.00 cm");
+        sb.AppendLine($"Puntos capturados: {_rawPath.Count}");
+        sb.AppendLine($"Vertices lineales: {_plan.SmoothedPath.Count}");
         sb.AppendLine($"Distancia total: {_plan.DistanceCm:F2} cm");
-        sb.AppendLine($"Segmentos generados: {_plan.Segments.Count}");
+        sb.AppendLine($"Segmentos rectos: {_plan.Segments.Count}");
         sb.AppendLine("--------------------------------");
-        sb.AppendLine("SEGMENTOS DETALLADOS:");
+        sb.AppendLine("VERTICES:");
+
+        for (int i = 0; i < _plan.SmoothedPath.Count; i++)
+        {
+            PointF point = _plan.SmoothedPath[i];
+            sb.AppendLine($"V{i + 1:D2}: X={point.X,7:F1}px | Y={point.Y,7:F1}px");
+        }
+
+        sb.AppendLine("--------------------------------");
+        sb.AppendLine("EJECUCION ESTIMADA DEL CARRITO:");
+
+        float headingDeg = 0f;
         for (int i = 0; i < _plan.Segments.Count; i++)
         {
-            var seg = _plan.Segments[i];
-            sb.AppendLine($"Seg {i + 1:D2}: Avanza {seg.DistanceCm:D3}cm | Gira {seg.TurnDeg:+000;-000;000}°");
+            RouteSegment segment = _plan.Segments[i];
+            headingDeg = NormalizeAngle(headingDeg + segment.TurnDeg);
+
+            PointF start = i < _plan.SmoothedPath.Count ? _plan.SmoothedPath[i] : PointF.Empty;
+            PointF end = i + 1 < _plan.SmoothedPath.Count ? _plan.SmoothedPath[i + 1] : start;
+            float distancePx = Distance(start, end);
+
+            sb.AppendLine($"Seg {i + 1:D2}: Girar {segment.TurnDeg:+000;-000;000}° | Avanzar {segment.DistanceCm:D3}cm | Rumbo {headingDeg:+000;-000;000}°");
+            sb.AppendLine($"         De ({start.X:F0}, {start.Y:F0}) a ({end.X:F0}, {end.Y:F0}) | {distancePx:F1}px");
         }
+
         sb.AppendLine("--------------------------------");
-        sb.AppendLine($"Trama serializada de envío:");
+        sb.AppendLine("TRAMA SERIALIZADA:");
         sb.AppendLine(RouteCommandSerializer.Serialize(_plan.Segments));
+
+        if (extraLines.Length > 0)
+        {
+            sb.AppendLine("--------------------------------");
+            for (int i = 0; i < extraLines.Length; i++)
+            {
+                sb.AppendLine(extraLines[i]);
+            }
+        }
+
         sb.AppendLine("================================");
-        txtLogDetallado.Text = sb.ToString();
+        return sb.ToString();
+    }
+
+    private void AppendCartTelemetry(IReadOnlyList<string> lines)
+    {
+        if (!_hasCartTelemetry)
+        {
+            txtLogDetallado.AppendText(Environment.NewLine);
+            txtLogDetallado.AppendText("--------------------------------" + Environment.NewLine);
+            txtLogDetallado.AppendText("TELEMETRIA DEL CARRITO:" + Environment.NewLine);
+            _hasCartTelemetry = true;
+        }
+
+        for (int i = 0; i < lines.Count; i++)
+        {
+            txtLogDetallado.AppendText(lines[i] + Environment.NewLine);
+        }
+
+        txtLogDetallado.SelectionStart = txtLogDetallado.TextLength;
+        txtLogDetallado.ScrollToCaret();
     }
 
     private void UpdateDistance()
@@ -274,5 +328,12 @@ public partial class Form1 : Form
         float dx = b.X - a.X;
         float dy = b.Y - a.Y;
         return MathF.Sqrt(dx * dx + dy * dy);
+    }
+
+    private static float NormalizeAngle(float angle)
+    {
+        while (angle > 180f) angle -= 360f;
+        while (angle < -180f) angle += 360f;
+        return angle;
     }
 }

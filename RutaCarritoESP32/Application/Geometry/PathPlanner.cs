@@ -6,22 +6,25 @@ namespace RutaCarritoESP32.Application.Geometry;
 public sealed class PathPlanner
 {
     private readonly float _pixelsPerCm;
-    private readonly float _resampleStepPx;
-    private readonly int _smoothingWindow;
-    private readonly float _maxTurnPerStepDeg;
+    private readonly float _minPointSpacingPx;
+    private readonly float _simplificationTolerancePx;
+    private readonly float _cornerAngleToleranceDeg;
+    private readonly float _minSegmentLengthPx;
     private readonly int _maxSegments;
 
     public PathPlanner(
         float pixelsPerCm = 10f,
-        float resampleStepPx = 14f,
-        int smoothingWindow = 2,
-        float maxTurnPerStepDeg = 18f,
+        float minPointSpacingPx = 4f,
+        float simplificationTolerancePx = 8f,
+        float cornerAngleToleranceDeg = 14f,
+        float minSegmentLengthPx = 10f,
         int maxSegments = 95)
     {
         _pixelsPerCm = pixelsPerCm;
-        _resampleStepPx = resampleStepPx;
-        _smoothingWindow = smoothingWindow;
-        _maxTurnPerStepDeg = maxTurnPerStepDeg;
+        _minPointSpacingPx = minPointSpacingPx;
+        _simplificationTolerancePx = simplificationTolerancePx;
+        _cornerAngleToleranceDeg = cornerAngleToleranceDeg;
+        _minSegmentLengthPx = minSegmentLengthPx;
         _maxSegments = maxSegments;
     }
 
@@ -32,18 +35,21 @@ public sealed class PathPlanner
             return new PathPlan(Array.Empty<PointF>(), Array.Empty<RouteSegment>(), 0f);
         }
 
-        List<PointF> smoothed = BuildSmoothedPath(rawPath);
-        List<RouteSegment> segments = BuildSegments(smoothed);
-        float distanceCm = ComputePathLength(smoothed) / _pixelsPerCm;
-        return new PathPlan(smoothed, segments, distanceCm);
+        List<PointF> linearPath = BuildLinearPath(rawPath);
+        List<RouteSegment> segments = BuildSegments(linearPath);
+        float distanceCm = ComputePathLength(linearPath) / _pixelsPerCm;
+        return new PathPlan(linearPath, segments, distanceCm);
     }
 
-    private List<PointF> BuildSmoothedPath(IReadOnlyList<PointF> input)
+    private List<PointF> BuildLinearPath(IReadOnlyList<PointF> input)
     {
         if (input.Count < 2) return input.ToList();
 
-        List<PointF> movingAverage = SmoothMovingAverage(input, _smoothingWindow);
-        return ResampleByDistance(movingAverage, _resampleStepPx);
+        List<PointF> filtered = FilterBySpacing(input, _minPointSpacingPx);
+        if (filtered.Count < 2) return filtered;
+
+        List<PointF> simplified = SimplifyPolyline(filtered, _simplificationTolerancePx);
+        return RemoveNearCollinearCorners(simplified, _cornerAngleToleranceDeg, _minSegmentLengthPx);
     }
 
     private List<RouteSegment> BuildSegments(IReadOnlyList<PointF> points)
@@ -51,109 +57,131 @@ public sealed class PathPlanner
         if (points.Count < 2) return new List<RouteSegment>();
 
         List<(float distanceCm, float turnDeg)> floatSegments = new();
-        
-        // Estimar la orientación inicial del robot en base al primer movimiento real dibujado,
-        // para que no empiece rotando abruptamente si el dibujo no inicia hacia el Este (0°).
-        float headingDeg = 0f;
-        if (points.Count >= 2)
-        {
-            float dxInit = points[1].X - points[0].X;
-            float dyInit = points[1].Y - points[0].Y;
-            headingDeg = MathF.Atan2(dyInit, dxInit) * 180f / MathF.PI;
-        }
+        float headingDeg = Heading(points[0], points[1]);
 
         for (int i = 1; i < points.Count; i++)
         {
             PointF p1 = points[i - 1];
             PointF p2 = points[i];
-            float dx = p2.X - p1.X;
-            float dy = p2.Y - p1.Y;
 
-            float distanceCm = Distance(p1, p2) / _pixelsPerCm;
-            if (distanceCm < 0.25f) continue; // Filtro de tramos mínimos más corto (0.25 cm en lugar de 0.45 cm) para curvas precisas
+            float distancePx = Distance(p1, p2);
+            if (distancePx < _minSegmentLengthPx * 0.5f) continue;
 
-            float targetHeadingDeg = MathF.Atan2(dy, dx) * 180f / MathF.PI;
-            float turnDeg = NormalizeAngle(targetHeadingDeg - headingDeg);
+            float distanceCm = distancePx / _pixelsPerCm;
+            float targetHeadingDeg = Heading(p1, p2);
+            float turnDeg = i == 1 ? 0f : NormalizeAngle(targetHeadingDeg - headingDeg);
             headingDeg = targetHeadingDeg;
 
-            int subSteps = Math.Max(1, (int)MathF.Ceiling(MathF.Abs(turnDeg) / _maxTurnPerStepDeg));
-            float turnPerStep = turnDeg / subSteps;
-            float distancePerStep = distanceCm / subSteps;
-
-            for (int step = 0; step < subSteps; step++)
-            {
-                floatSegments.Add((distancePerStep, turnPerStep));
-            }
+            floatSegments.Add((distanceCm, turnDeg));
         }
 
         return Quantize(floatSegments, _maxSegments);
     }
 
-    private static List<PointF> SmoothMovingAverage(IReadOnlyList<PointF> points, int radius)
+    private static List<PointF> FilterBySpacing(IReadOnlyList<PointF> points, float minSpacing)
     {
-        List<PointF> result = new(points.Count);
+        if (points.Count == 0) return new List<PointF>();
+
+        List<PointF> result = new() { points[0] };
         for (int i = 0; i < points.Count; i++)
         {
-            int start = Math.Max(0, i - radius);
-            int end = Math.Min(points.Count - 1, i + radius);
-
-            float sumX = 0f;
-            float sumY = 0f;
-            int count = 0;
-            for (int p = start; p <= end; p++)
+            PointF current = points[i];
+            if (Distance(result[^1], current) >= minSpacing)
             {
-                sumX += points[p].X;
-                sumY += points[p].Y;
-                count++;
+                result.Add(current);
             }
+        }
 
-            result.Add(new PointF(sumX / count, sumY / count));
+        if (Distance(result[^1], points[^1]) > 0.01f)
+        {
+            result.Add(points[^1]);
         }
 
         return result;
     }
 
-    private static List<PointF> ResampleByDistance(IReadOnlyList<PointF> points, float step)
+    private static List<PointF> SimplifyPolyline(IReadOnlyList<PointF> points, float tolerance)
     {
         if (points.Count < 2) return points.ToList();
 
-        List<PointF> output = new() { points[0] };
-        float carry = 0f;
-        PointF current = points[0];
+        bool[] keep = new bool[points.Count];
+        keep[0] = true;
+        keep[^1] = true;
 
-        for (int i = 1; i < points.Count; i++)
+        SimplifySection(points, 0, points.Count - 1, tolerance, keep);
+
+        List<PointF> result = new();
+        for (int i = 0; i < points.Count; i++)
         {
-            PointF next = points[i];
-            float segment = Distance(current, next);
-            if (segment <= 0.001f)
+            if (keep[i])
             {
-                current = next;
+                result.Add(points[i]);
+            }
+        }
+
+        return result;
+    }
+
+    private static void SimplifySection(IReadOnlyList<PointF> points, int start, int end, float tolerance, bool[] keep)
+    {
+        if (end - start < 2) return;
+
+        float maxDistance = 0f;
+        int index = -1;
+
+        for (int i = start + 1; i < end; i++)
+        {
+            float distance = DistanceToSegment(points[i], points[start], points[end]);
+            if (distance > maxDistance)
+            {
+                maxDistance = distance;
+                index = i;
+            }
+        }
+
+        if (index != -1 && maxDistance > tolerance)
+        {
+            keep[index] = true;
+            SimplifySection(points, start, index, tolerance, keep);
+            SimplifySection(points, index, end, tolerance, keep);
+        }
+    }
+
+    private static List<PointF> RemoveNearCollinearCorners(IReadOnlyList<PointF> points, float angleToleranceDeg, float minSegmentLengthPx)
+    {
+        if (points.Count < 3) return points.ToList();
+
+        List<PointF> result = new() { points[0] };
+
+        for (int i = 1; i < points.Count - 1; i++)
+        {
+            PointF previous = result[^1];
+            PointF current = points[i];
+            PointF next = points[i + 1];
+
+            float previousLength = Distance(previous, current);
+            float nextLength = Distance(current, next);
+            if (previousLength < minSegmentLengthPx || nextLength < minSegmentLengthPx)
+            {
                 continue;
             }
 
-            while (carry + segment >= step)
+            float incomingHeading = Heading(previous, current);
+            float outgoingHeading = Heading(current, next);
+            float turn = MathF.Abs(NormalizeAngle(outgoingHeading - incomingHeading));
+
+            if (turn >= angleToleranceDeg)
             {
-                float t = (step - carry) / segment;
-                PointF sampled = new(
-                    current.X + (next.X - current.X) * t,
-                    current.Y + (next.Y - current.Y) * t);
-
-                output.Add(sampled);
-                current = sampled;
-                segment = Distance(current, next);
-                carry = 0f;
+                result.Add(current);
             }
-
-            carry += segment;
-            current = next;
         }
 
-        if (Distance(output[^1], points[^1]) > step * 0.35f)
+        if (Distance(result[^1], points[^1]) > 0.01f)
         {
-            output.Add(points[^1]);
+            result.Add(points[^1]);
         }
 
-        return output;
+        return result;
     }
 
     private static List<RouteSegment> Quantize(IReadOnlyList<(float distanceCm, float turnDeg)> input, int maxSegments)
@@ -164,24 +192,24 @@ public sealed class PathPlanner
 
         for (int i = 0; i < input.Count; i++)
         {
-            distanceCarry += input[i].distanceCm;
-            turnCarry += input[i].turnDeg;
+            float distanceTotal = distanceCarry + input[i].distanceCm;
+            float turnTotal = turnCarry + input[i].turnDeg;
 
-            int distanceInt = (int)MathF.Round(distanceCarry);
-            if (distanceInt < 1) continue;
+            int distanceInt = Math.Max(0, (int)MathF.Round(distanceTotal));
+            int turnInt = (int)MathF.Round(turnTotal);
 
-            int turnInt = (int)MathF.Round(turnCarry);
+            distanceCarry = distanceTotal - distanceInt;
+            turnCarry = turnTotal - turnInt;
+
+            if (distanceInt == 0 && turnInt == 0) continue;
             quantized.Add(new RouteSegment(distanceInt, turnInt));
-
-            distanceCarry -= distanceInt;
-            turnCarry -= turnInt;
 
             if (quantized.Count >= maxSegments) break;
         }
 
-        if (quantized.Count == 0 && distanceCarry > 0.8f)
+        if (quantized.Count == 0 && (distanceCarry > 0.5f || MathF.Abs(turnCarry) >= 1f))
         {
-            quantized.Add(new RouteSegment((int)MathF.Round(distanceCarry), (int)MathF.Round(turnCarry)));
+            quantized.Add(new RouteSegment(Math.Max(0, (int)MathF.Round(distanceCarry)), (int)MathF.Round(turnCarry)));
         }
 
         return CompactSegments(quantized);
@@ -191,31 +219,22 @@ public sealed class PathPlanner
     {
         if (input.Count == 0) return new List<RouteSegment>();
 
-        List<RouteSegment> output = new();
-        RouteSegment current = input[0];
+        List<RouteSegment> output = new() { input[0] };
 
         for (int i = 1; i < input.Count; i++)
         {
             RouteSegment next = input[i];
-            
-            // Fusión más agresiva en curvas suaves y tramos rectos dibujados a mano:
-            // - Si los giros consecutivos se mueven en la misma dirección, los consolidamos.
-            // - Si ambos giros son extremadamente pequeños (p.ej. <= 5 grados, causados por el temblor de la mano al dibujar),
-            //   los fusionamos de todas formas eliminando el molesto zarandeo e impidiendo que una "línea recta" se rompa en decenas de micro-segmentos.
-            bool mismaDireccionGiro = (current.TurnDeg >= 0 && next.TurnDeg >= 0) || (current.TurnDeg <= 0 && next.TurnDeg <= 0);
-            bool esGiroInsignificante = Math.Abs(current.TurnDeg) <= 5 && Math.Abs(next.TurnDeg) <= 5;
-            
-            if ((mismaDireccionGiro || esGiroInsignificante) && (current.DistanceCm < 8 || Math.Abs(current.TurnDeg) < 15))
+
+            RouteSegment current = output[^1];
+            if (next.TurnDeg == 0)
             {
-                current = new RouteSegment(current.DistanceCm + next.DistanceCm, current.TurnDeg + next.TurnDeg);
+                output[^1] = new RouteSegment(current.DistanceCm + next.DistanceCm, current.TurnDeg);
                 continue;
             }
 
-            output.Add(current);
-            current = next;
+            output.Add(next);
         }
 
-        output.Add(current);
         return output;
     }
 
@@ -237,6 +256,28 @@ public sealed class PathPlanner
         float dx = b.X - a.X;
         float dy = b.Y - a.Y;
         return MathF.Sqrt(dx * dx + dy * dy);
+    }
+
+    private static float DistanceToSegment(PointF point, PointF start, PointF end)
+    {
+        float dx = end.X - start.X;
+        float dy = end.Y - start.Y;
+
+        if (MathF.Abs(dx) < 0.001f && MathF.Abs(dy) < 0.001f)
+        {
+            return Distance(point, start);
+        }
+
+        float t = ((point.X - start.X) * dx + (point.Y - start.Y) * dy) / (dx * dx + dy * dy);
+        t = Math.Clamp(t, 0f, 1f);
+
+        PointF projection = new(start.X + dx * t, start.Y + dy * t);
+        return Distance(point, projection);
+    }
+
+    private static float Heading(PointF start, PointF end)
+    {
+        return MathF.Atan2(end.Y - start.Y, end.X - start.X) * 180f / MathF.PI;
     }
 
     private static float NormalizeAngle(float angle)

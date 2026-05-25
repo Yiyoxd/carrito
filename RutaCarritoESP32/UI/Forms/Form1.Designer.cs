@@ -38,6 +38,7 @@
             btnEnviar = new Button();
             lblDistancia = new Label();
             lblEstado = new Label();
+            txtLogDetallado = new TextBox();
             panelHeader = new Panel();
             lblSubtitulo = new Label();
             lblTitulo = new Label();
@@ -59,6 +60,7 @@
             panelSidebar.Controls.Add(btnLimpiar);
             panelSidebar.Controls.Add(lblDistancia);
             panelSidebar.Controls.Add(lblEstado);
+            panelSidebar.Controls.Add(txtLogDetallado);
             panelSidebar.Dock = DockStyle.Left;
             panelSidebar.Location = new Point(0, 0);
             panelSidebar.Name = "panelSidebar";
@@ -154,6 +156,20 @@
             lblEstado.TabIndex = 7;
             lblEstado.Text = "Estado: Listo para dibujar";
             // 
+            // txtLogDetallado
+            // 
+            txtLogDetallado.BackColor = Color.FromArgb(30, 30, 30);
+            txtLogDetallado.ForeColor = Color.FromArgb(0, 240, 120);
+            txtLogDetallado.Font = new Font("Consolas", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            txtLogDetallado.Location = new Point(23, 410);
+            txtLogDetallado.Multiline = true;
+            txtLogDetallado.Name = "txtLogDetallado";
+            txtLogDetallado.ReadOnly = true;
+            txtLogDetallado.ScrollBars = ScrollBars.Vertical;
+            txtLogDetallado.Size = new Size(272, 280);
+            txtLogDetallado.TabIndex = 8;
+            txtLogDetallado.Text = "=== TELEMETRIA INICIADA ===";
+            // 
             // panelHeader
             // 
             panelHeader.BackColor = Color.White;
@@ -230,6 +246,7 @@
         private Button btnEnviar;
         private Label lblDistancia;
         private Label lblEstado;
+        private TextBox txtLogDetallado;
         private Panel panelHeader;
         private Label lblSubtitulo;
         private Label lblTitulo;

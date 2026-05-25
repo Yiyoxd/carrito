@@ -105,6 +105,29 @@ public partial class Form1 : Form
         {
             _wifiClient.SendRoute(_plan.Segments);
             SetStatus($"Estado: Ruta enviada ({_plan.Segments.Count} segmentos)", FluentPalette.AccentPrimary);
+            
+            // Agregar al Log que la trama se envió con éxito
+            System.Text.StringBuilder sb = new();
+            sb.AppendLine("=== TELEMETRIA DE PLANIFICACION ===");
+            sb.AppendLine($"Puntos dibujados: {_rawPath.Count}");
+            sb.AppendLine($"Puntos suavizados: {_plan.SmoothedPath.Count}");
+            sb.AppendLine($"Distancia total: {_plan.DistanceCm:F2} cm");
+            sb.AppendLine($"Segmentos generados: {_plan.Segments.Count}");
+            sb.AppendLine("--------------------------------");
+            sb.AppendLine("SEGMENTOS DETALLADOS:");
+            for (int i = 0; i < _plan.Segments.Count; i++)
+            {
+                var seg = _plan.Segments[i];
+                sb.AppendLine($"Seg {i + 1:D2}: Avanza {seg.DistanceCm:D3}cm | Gira {seg.TurnDeg:+000;-000;000}°");
+            }
+            sb.AppendLine("--------------------------------");
+            sb.AppendLine($"Trama serializada de envío:");
+            sb.AppendLine(RouteCommandSerializer.Serialize(_plan.Segments));
+            sb.AppendLine("================================");
+            sb.AppendLine(">>> ENVIADO CON ÉXITO VIA WI-FI <<<");
+            sb.AppendLine($">>> IP: {cmbPuertos.Text} : 8080");
+            sb.AppendLine(">>> ESPERANDO EJECUCIÓN FÍSICA...");
+            txtLogDetallado.Text = sb.ToString();
         }
         catch (Exception ex)
         {
@@ -200,6 +223,29 @@ public partial class Form1 : Form
         _plan = _pathPlanner.Build(_rawPath);
         UpdateDistance();
         picLienzo.Invalidate();
+        ActualizarConsolaTelemetria();
+    }
+
+    private void ActualizarConsolaTelemetria()
+    {
+        System.Text.StringBuilder sb = new();
+        sb.AppendLine("=== TELEMETRIA DE PLANIFICACION ===");
+        sb.AppendLine($"Puntos dibujados: {_rawPath.Count}");
+        sb.AppendLine($"Puntos suavizados: {_plan.SmoothedPath.Count}");
+        sb.AppendLine($"Distancia total: {_plan.DistanceCm:F2} cm");
+        sb.AppendLine($"Segmentos generados: {_plan.Segments.Count}");
+        sb.AppendLine("--------------------------------");
+        sb.AppendLine("SEGMENTOS DETALLADOS:");
+        for (int i = 0; i < _plan.Segments.Count; i++)
+        {
+            var seg = _plan.Segments[i];
+            sb.AppendLine($"Seg {i + 1:D2}: Avanza {seg.DistanceCm:D3}cm | Gira {seg.TurnDeg:+000;-000;000}°");
+        }
+        sb.AppendLine("--------------------------------");
+        sb.AppendLine($"Trama serializada de envío:");
+        sb.AppendLine(RouteCommandSerializer.Serialize(_plan.Segments));
+        sb.AppendLine("================================");
+        txtLogDetallado.Text = sb.ToString();
     }
 
     private void UpdateDistance()

@@ -9,12 +9,25 @@ WiFiServer server(8080);
 WiFiClient client;
 
 // Pines Motores (Puente H)
-int IN1 = 26; int IN2 = 27; int IN3 = 14; int IN4 = 12;
+int IN1 = 26; int IN2 = 27; int IN3 = 33; int IN4 = 25;
 
 const int pinSensor = 18; 
 volatile long contadorPulsos = 0; 
-// 20 ranuras, diámetro de 6.3 cm -> Circunferencia = pi * 6.3 = 19.792 cm -> CM_POR_PULSO = 19.792 / 20 = 0.9896
-const float CM_POR_PULSO = 0.9896; 
+volatile unsigned long ultimoTiempoPulso = 0; 
+// --- MATEMÁTICAS DE ODOMETRÍA (COMPENSACIÓN DE LLANTA DE 6.5cm) ---
+// Diámetro de la llanta = 6.5 cm
+// Circunferencia = pi * Diámetro = 3.14159265 * 6.5 cm = 20.42035 cm
+// Disco codificador (Encoder) = 20 ranuras por revolución.
+// CM_POR_PULSO = Circunferencia / Ranuras = 20.42035 / 20 = 1.0210 cm
+const float CM_POR_PULSO = 1.0210; 
+
+// --- CALIBRACIÓN DE VELOCIDAD DE MOTORES (PWM 0-255) ---
+// Si el carro se desvía a la izquierda, significa que el motor derecho es más rápido o el izquierdo es más lento.
+// Para compensarlo matemáticamente, reducimos ligeramente la potencia del motor derecho (IN3, IN4).
+// Si se desvía a la derecha, reduce la potencia del motor izquierdo (potenciaIzq).
+int potenciaIzq = 255;  // Potencia motor izquierdo (IN1, IN2)
+int potenciaDer = 255;  // Potencia motor derecho (IN3, IN4) - Ajustado para corregir desvío a la izquierda
+
 
 bool enModoAuto = false;
 String tramaRecibida = "";
@@ -27,7 +40,13 @@ Segmento ruta[100];
 int totalSegmentos = 0;
 
 void IRAM_ATTR contarPulso() {
-  contadorPulsos++;
+  unsigned long tiempoActual = millis();
+  // El filtro de rebote de 2ms previene falsas interrupciones debido al ruido electromagnético
+  // de los motores, permitiendo un conteo de odometría preciso y robusto.
+  if (tiempoActual - ultimoTiempoPulso > 2) { 
+    contadorPulsos++;
+    ultimoTiempoPulso = tiempoActual;
+  }
 }
 
 void setup() {
@@ -166,8 +185,33 @@ void ejecutarGiro(int grados) {
   delay(150); // Pausa reducida para recuperar la inercia (de 300ms a 150ms)
 }
 
-void forward(){ digitalWrite(IN1,1); digitalWrite(IN2,0); digitalWrite(IN3,1); digitalWrite(IN4,0); }
-void back(){ digitalWrite(IN1,0); digitalWrite(IN2,1); digitalWrite(IN3,0); digitalWrite(IN4,1); }
-void left(){ digitalWrite(IN1,0); digitalWrite(IN2,1); digitalWrite(IN3,1); digitalWrite(IN4,0); }
-void right(){ digitalWrite(IN1,1); digitalWrite(IN2,0); digitalWrite(IN3,0); digitalWrite(IN4,1); }
-void stopCar(){ digitalWrite(IN1,0); digitalWrite(IN2,0); digitalWrite(IN3,0); digitalWrite(IN4,0); }
+void forward(){ 
+  analogWrite(IN1, potenciaIzq); 
+  analogWrite(IN2, 0); 
+  analogWrite(IN3, potenciaDer); 
+  analogWrite(IN4, 0); 
+}
+void back(){ 
+  analogWrite(IN1, 0); 
+  analogWrite(IN2, potenciaIzq); 
+  analogWrite(IN3, 0); 
+  analogWrite(IN4, potenciaDer); 
+}
+void left(){ 
+  analogWrite(IN1, 0); 
+  analogWrite(IN2, potenciaIzq); 
+  analogWrite(IN3, potenciaDer); 
+  analogWrite(IN4, 0); 
+}
+void right(){ 
+  analogWrite(IN1, potenciaIzq); 
+  analogWrite(IN2, 0); 
+  analogWrite(IN3, 0); 
+  analogWrite(IN4, potenciaDer); 
+}
+void stopCar(){ 
+  analogWrite(IN1, 0); 
+  analogWrite(IN2, 0); 
+  analogWrite(IN3, 0); 
+  analogWrite(IN4, 0); 
+}

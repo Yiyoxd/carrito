@@ -198,12 +198,14 @@ public sealed class PathPlanner
         {
             RouteSegment next = input[i];
             
-            // Fusión más agresiva en curvas suaves:
-            // Si los giros consecutivos de tramos cortos se mueven en la misma dirección, los consolidamos en un solo
-            // segmento más largo con la suma de sus giros. Esto evita las ráfagas de 50+ micro-segmentos e inercias de parada.
+            // Fusión más agresiva en curvas suaves y tramos rectos dibujados a mano:
+            // - Si los giros consecutivos se mueven en la misma dirección, los consolidamos.
+            // - Si ambos giros son extremadamente pequeños (p.ej. <= 5 grados, causados por el temblor de la mano al dibujar),
+            //   los fusionamos de todas formas eliminando el molesto zarandeo e impidiendo que una "línea recta" se rompa en decenas de micro-segmentos.
             bool mismaDireccionGiro = (current.TurnDeg >= 0 && next.TurnDeg >= 0) || (current.TurnDeg <= 0 && next.TurnDeg <= 0);
+            bool esGiroInsignificante = Math.Abs(current.TurnDeg) <= 5 && Math.Abs(next.TurnDeg) <= 5;
             
-            if (mismaDireccionGiro && (current.DistanceCm < 6 || Math.Abs(current.TurnDeg) < 15))
+            if ((mismaDireccionGiro || esGiroInsignificante) && (current.DistanceCm < 8 || Math.Abs(current.TurnDeg) < 15))
             {
                 current = new RouteSegment(current.DistanceCm + next.DistanceCm, current.TurnDeg + next.TurnDeg);
                 continue;
